@@ -1,0 +1,553 @@
+# EV Battery SoH ESP32 Device - Research Context
+
+This document contains research findings and technical context for building a portable ESP32-based diagnostic device for measuring EV battery State of Health (SoH) via OBD2/CAN bus. The device is designed for on-demand use by mechanics and car salespeople, not permanent installation.
+
+## OBD2 Port Power Specifications
+
+### Power Availability
+- **Pin 16:** Provides 12V DC power
+- **Current Capacity:** Typically 500mA-1A, but varies by vehicle manufacturer
+- **Voltage Range:** 12V nominal, but can vary from 11V (engine off) to 14.4V (engine running/charging)
+- **Portable Use:** Device is only powered during active measurements, no battery drain concerns
+
+### Power Management Considerations
+- OBD2 port power is sufficient for ESP32-based devices (total draw ~100-300mA active)
+- Power management not critical since device is only used during active measurements
+- Device is portable - plug in when needed, unplug when done
+- No need for deep sleep or voltage monitoring since device is not permanently installed
+
+## ESP32 Hardware Specifications
+
+### ESP32-DevKitC-32E/32UE
+- **Processor:** Dual-core Xtensa LX6, 240MHz
+- **Flash:** 4MB (32E) or 8MB (32UE)
+- **RAM:** 520KB SRAM
+- **Bluetooth:** Classic and BLE 4.2
+- **Wi-Fi:** 802.11 b/g/n
+- **GPIO:** 34 programmable GPIO pins
+- **ADC:** 12-bit ADC (18 channels)
+- **Power:** 3.3V operation, ~80-240mA active, ~10µA deep sleep
+- **USB:** Built-in CP2102 or CP2104 USB-to-Serial converter
+
+### GPIO Pin Considerations
+- Some pins have restrictions (input-only, strapping pins, etc.)
+- GPIO 34, 35, 36, 39 are input-only (good for ADC/voltage monitoring)
+- GPIO 0, 2, 4, 5, 12, 15 are strapping pins (use carefully)
+- SPI pins: GPIO 23 (MOSI), GPIO 19 (MISO), GPIO 18 (SCK) are standard
+- Avoid GPIO conflicts when assigning CAN and SD card pins
+
+## CAN Bus Communication
+
+### OBD2 Protocol
+- **Primary Protocol:** ISO 15765-4 (CAN-based, most modern vehicles)
+- **Legacy Protocols:** ISO 9141, ISO 14230 (K-line, older vehicles)
+- **CAN Pins:** Pin 6 (CAN High), Pin 14 (CAN Low)
+- **CAN Speed:** 500 kbps (high-speed CAN) or 250 kbps (some vehicles)
+- **Termination:** May require 120Ω termination resistor (check vehicle requirements)
+
+### CAN Transceiver Options
+- **MCP2551:** 5V tolerant, automotive grade, common in OBD2 adapters
+- **SN65HVD230:** 3.3V native, lower power, good for ESP32
+- Both support high-speed CAN (up to 1Mbps)
+- Require level shifting or direct 3.3V compatibility for ESP32
+
+## MicroSD Card Storage
+
+### Requirements
+- **Interface:** SPI (4-wire: MOSI, MISO, SCK, CS)
+- **Format:** FAT32
+- **Capacity:** 8GB minimum, 16-32GB recommended
+- **Speed:** Class 10 or higher for reliable data logging
+- **Power:** ~15-50mA when active, minimal when idle
+
+### ESP32 SD Card Libraries
+- Arduino SD library (standard)
+- ESP32-specific SD libraries may offer better performance
+- Store measurement records (discrete events, not continuous logging)
+- Implement file rotation for measurement records
+
+## Voltage Regulation
+
+### Requirements
+- **Input:** 12V from OBD2 port (7-40V range for automotive transients)
+- **Output:** 3.3V for ESP32
+- **Current:** Up to 500mA (with headroom)
+- **Efficiency:** 80-90% for buck converters (less critical for portable use, but still good practice)
+
+### Regulator Options
+- **LM2596S:** DC-DC buck converter, efficient, adjustable
+- **AMS1117-3.3:** Linear regulator, simpler but less efficient (more heat)
+- Buck converter recommended for better efficiency and heat management
+- Include input/output capacitors for stability
+
+## Device Usage Model
+
+### Portable Diagnostic Tool
+- **On-Demand Use:** Plug into OBD2 port when measurement is needed, unplug when done
+- **Quick Measurement Workflow:** Collect battery data efficiently during active use
+- **No Power Management Needed:** Device is only powered during measurements, no need for deep sleep or wake triggers
+- **Target Users:** Mechanics and car salespeople taking discrete battery health measurements
+- **Decision Support:** Measurements enable informed decisions (battery swap recommendations, value assessment)
+
+## Bluetooth Communication
+
+### ESP32 Bluetooth Capabilities
+- **Bluetooth Classic:** Good for high-throughput data transfer
+- **BLE (Bluetooth Low Energy):** Lower power, good for periodic connections
+- **Range:** Typically 10-30 meters (varies with environment)
+- **Power:** ~80mA active, minimal in advertising mode
+
+### Communication Protocol Considerations
+- Define command/response protocol for battery SoH data requests
+- Implement error handling and timeouts
+- Consider data compression for large battery datasets
+- Support both real-time battery data streaming and historical data retrieval
+- Commands for requesting battery SoH, parameters, cell voltages, capacity data, etc.
+
+## EV Battery Data Collection
+
+### Battery Parameters via OBD2/CAN Bus
+- **State of Charge (SOC):** Battery charge percentage (0-100%)
+- **State of Health (SoH):** Battery health percentage (0-100%)
+- **Battery Voltage:** Pack voltage and individual cell voltages
+- **Battery Current:** Charge/discharge current (positive = discharge, negative = charge)
+- **Battery Temperature:** Pack temperature and cell temperatures
+- **Cell Voltages:** Individual cell voltage monitoring (min, max, avg, stddev)
+- **Capacity Metrics:** Remaining capacity, original capacity, capacity fade
+- **Internal Resistance:** Battery internal resistance measurements
+- **Charge Cycles:** Total number of charge/discharge cycles
+- **Charge/Discharge Efficiency:** Energy efficiency metrics
+
+### Manufacturer-Specific Protocols
+- **Nissan Leaf:** Well-documented CAN bus protocol for battery data
+  - Leaf Spy app has reverse-engineered many PIDs
+  - Battery Energy Control Module (BECM) accessible via OBD2
+  - Individual cell voltages, SOH (12-bar gauge), capacity data available
+  - Best documented EV for battery diagnostics
+- **Chevy Bolt:** Accessible battery parameters via OBD2
+  - Requires UDS (Unified Diagnostic Services) protocol support
+  - GM-specific diagnostic protocols
+  - May need enhanced OBD2 adapter (not just basic ELM327)
+- **Tesla:** May require direct CAN bus access (not just OBD2 port)
+  - Limited OBD2 access, uses proprietary diagnostic system
+  - Scan My Tesla app requires additional CAN bus adapter
+  - Most challenging to access, not recommended for initial development
+- **Hyundai/Kia EVs:** Some battery data accessible
+  - Varies by model year
+  - Some models display SOH via factory scan tools
+- **Other EVs:** Varies by manufacturer, may require enhanced OBD2 adapter
+
+### SoH Estimation Methods
+- **Capacity Fade Analysis:** Compare current capacity to original capacity
+  - Requires tracking energy delivered vs. SOC changes over multiple cycles
+  - Accuracy: ±2-5% with 10+ cycles, ±5-10% with single cycle
+  - Time required: Days to weeks of data collection
+- **Internal Resistance Estimation:** Measure resistance increase over time
+  - Calculate from voltage drop during load changes: R = ΔV / ΔI
+  - Fast estimation (minutes to hours)
+  - Requires high-frequency sampling (10-100 Hz)
+  - Strong correlation with degradation
+- **Voltage Curve Analysis:** Analyze voltage characteristics during charge/discharge
+  - Compare curve shape to reference (new battery)
+  - Can identify specific degradation modes
+  - Potential for machine learning integration
+- **Cell Balance Analysis:** Monitor cell voltage variations
+  - Calculate standard deviation of cell voltages
+  - Identifies weak/failing cells
+  - Good balance: σ < 10 mV, Poor balance: σ > 50 mV
+- **Charge/Discharge Efficiency:** Track energy efficiency degradation
+  - Typical new battery: 90-95% efficiency
+  - Degraded battery: 85-90% efficiency
+  - Requires complete charge/discharge cycles
+- **Combined Multi-Method Approach:** Use multiple methods for accurate SoH estimation
+  - Weighted combination improves accuracy
+  - Works with limited data availability
+  - Target accuracy: ±2-3% with good data, ±5-10% initially
+
+### SoH Estimation Accuracy and Limitations
+- **Without Full Cycles:** Accuracy will be lower than traditional 24-hour full cycle tests
+- **Initial Estimates:** ±10% accuracy achievable with basic implementation
+- **After Calibration:** ±5% accuracy with vehicle-specific calibration
+- **With Historical Data:** ±2-3% accuracy after collecting data over time
+- **Multiple Methods:** Combining methods improves reliability and accuracy
+- **Data Collection Time:** Days to weeks needed for accurate capacity-based estimates
+- **Real-World Usage:** Must work with normal driving/charging patterns, not controlled lab conditions
+
+## Data Logging Strategy
+
+### Battery SoH Measurement Data Structure
+- Timestamp (ISO 8601 format) - when measurement was taken
+- License plate (for identifying vehicle and tracking measurement history)
+- Battery SoH percentage and calculation method
+- Battery parameters (SOC, voltage, current, temperature)
+- Cell voltage statistics (min, max, avg, stddev)
+- Capacity metrics (remaining, original, fade percentage)
+- Internal resistance measurements
+- Charge cycle count
+- Charge/discharge efficiency
+- Raw battery data (JSONB for additional parameters)
+- Each record represents a discrete measurement taken by a professional
+
+### Storage Format
+- **CSV:** Simple, human-readable, easy to parse
+- **JSON:** Structured, good for complex battery data
+- **Binary:** Efficient, but requires custom parser
+- Consider compression for long-term storage
+
+### Data Management
+- Implement file rotation (daily/weekly files)
+- Archive old measurements or implement FIFO buffer
+- Include metadata files (device info, vehicle info, calibration data)
+- Support data export via Bluetooth
+- License plate-based tracking for vehicle measurement history
+- Each measurement is a discrete event, not continuous monitoring
+
+## Safety and Protection
+
+### Electrical Protection
+- **Fuse:** 1A fuse on 12V input line
+- **Reverse Polarity:** Diode protection (1N4007)
+- **Overvoltage:** Zener diode or TVS diode (optional)
+- **ESD Protection:** Consider on CAN bus lines
+
+### Vehicle Safety
+- Ensure device doesn't interfere with vehicle CAN bus
+- Proper CAN termination (if required)
+- Isolated power supply (optional, adds complexity)
+- Test thoroughly before use in customer vehicles
+- Device must be READ-ONLY - never send commands that modify vehicle behavior
+
+## Testing Recommendations
+
+### Bench Testing
+1. Test with 12V power supply (not vehicle)
+2. Verify voltage regulation output (3.3V stable)
+3. Test CAN communication with CAN bus simulator
+4. Test SD card read/write operations
+5. Test Bluetooth connectivity
+6. Measure power consumption in various modes
+
+### Vehicle Testing
+1. Test in vehicle with engine off
+2. Test with engine running (normal operation)
+3. Test CAN communication with actual vehicle
+4. Monitor for interference with vehicle systems
+5. Test quick measurement workflow and data collection
+6. Verify device can be safely plugged/unplugged multiple times
+
+## Component Compatibility Notes
+
+### Verified Pin Assignments (No Conflicts)
+- CAN TX: GPIO 5
+- CAN RX: GPIO 4
+- SD MOSI: GPIO 23
+- SD MISO: GPIO 19
+- SD SCK: GPIO 18
+- SD CS: GPIO 2 (changed from GPIO 5 to avoid conflict)
+- Voltage Monitor: GPIO 34 (ADC1_CH6, input-only, optional for diagnostics)
+
+### Library Recommendations
+- **CAN:** ESP32CAN library or ACAN library
+- **SD Card:** SD library (Arduino) or SdFat library
+- **Bluetooth:** BluetoothSerial (Classic) or BLE libraries
+- **OBD2:** Custom implementation or ELM327 emulation
+- **UDS Protocol:** May need UDS library for vehicles requiring ISO 14229 (Chevy Bolt, etc.)
+
+### Third-Party Tools and References
+- **Leaf Spy (Nissan Leaf):** iOS/Android app, excellent reference for accessible PIDs
+  - Comprehensive battery diagnostics
+  - Reverse-engineered CAN bus messages documented
+  - Community forums have detailed protocol information
+- **Scan My Tesla:** Android app for Tesla vehicles
+  - Requires additional CAN bus adapter
+  - Reference for Tesla data access methods
+- **Open Vehicle Initiative:** Open-source EV diagnostic tools
+- **TeslaCAN Project:** Tesla CAN bus reverse engineering community
+
+### Data Collection Requirements for SoH Estimation
+- **Minimum Data Set:** SOC, Voltage, Current, Temperature
+- **Optimal Data Set:** Above + Individual cell voltages + High-frequency sampling
+- **Sampling Frequencies:**
+  - SOC: 1-10 Hz (changes slowly)
+  - Voltage: 10-100 Hz (for resistance calculation)
+  - Current: 10-100 Hz (for integration accuracy)
+  - Temperature: 1-10 Hz (changes slowly)
+  - Cell Voltages: 1-10 Hz (if available)
+- **Collection Duration:** Days to weeks for accurate capacity-based estimates
+- **Real-Time vs. Historical:** Both needed - real-time for resistance/curve analysis, historical for capacity tracking
+
+### Enhanced OBD2 Adapter Requirements
+- **Basic ELM327:** May work for Nissan Leaf, but limited protocol support
+- **Enhanced ELM327:** Supports UDS (ISO 14229) and extended protocols
+- **OBDLink MX+:** Professional-grade adapter, better compatibility
+- **Cost Range:** $10-30 (basic) to $50-200 (enhanced/professional)
+- **Recommendation:** Enhanced adapter recommended for Chevy Bolt and other vehicles requiring UDS protocol
+
+## Manufacturing Considerations
+
+### PCB Design
+- Keep traces short for CAN bus (reduce EMI)
+- Proper ground plane
+- Decoupling capacitors near ICs
+- Consider automotive temperature range (-40°C to +85°C)
+- RoHS compliant components
+
+### Enclosure Design
+- Heat dissipation for voltage regulator
+- Access to USB port for programming
+- Access to SD card slot
+- Portable and ergonomic design for easy handling
+- Robust construction for repeated plug/unplug cycles
+- Water/dust resistance (IP rating if possible)
+
+## Backend Architecture
+
+### System Overview
+The backend provides cloud storage and synchronization for EV battery SoH measurements collected by the ESP32 device and mobile app. The system follows a RESTful API architecture with JWT authentication and subscription-based access control. The app is paywalled by monthly subscription, requiring active subscription status to access battery SoH features. Designed for mechanics and car salespeople to log measurements and make informed decisions.
+
+### Technology Stack
+- **Runtime:** Node.js (v18+)
+- **Framework:** Express.js
+- **Language:** TypeScript
+- **Database:** PostgreSQL 12+
+- **Authentication:** JWT (JSON Web Tokens)
+- **Payment Processing:** Stripe (or similar payment processor)
+- **ORM Options:** Prisma, TypeORM, or Knex.js
+
+### Data Flow Architecture
+1. Mechanic/Salesperson plugs ESP32 device into EV's OBD2 port
+2. ESP32 Device collects battery SoH measurement and stores locally on MicroSD
+3. Mobile App connects via Bluetooth and receives battery measurement data
+4. Mobile App requires active subscription to access battery SoH features (paywall)
+5. User logs measurement with license plate for vehicle identification
+6. Mobile App stores measurement locally for offline access
+7. Mobile App syncs measurement to Backend API when online (requires active subscription)
+8. Backend API verifies subscription status and stores measurement in PostgreSQL
+9. Mobile App retrieves historical measurements for a vehicle by license plate (requires active subscription)
+10. User makes decisions based on measurement - mechanics recommend swaps, salespeople assess value
+
+### API Design Principles
+- RESTful endpoints with clear resource naming
+- JWT-based authentication with access and refresh tokens
+- Subscription middleware for access control on battery SoH endpoints
+- Standardized error response format
+- Input validation and sanitization
+- Rate limiting on authentication and payment endpoints
+- CORS configuration for mobile app domains
+
+### Security Considerations
+- Password hashing with bcrypt (10-12 salt rounds)
+- HTTPS only in production
+- SQL injection prevention via parameterized queries
+- XSS protection
+- Security headers via Helmet.js
+- Rate limiting to prevent abuse
+- Token expiration and refresh mechanism
+- **Subscription Access Control:** All battery SoH endpoints require active subscription
+- **Payment Security:** Never store full credit card numbers, use payment processor tokens
+- **Webhook Security:** Verify webhook signatures from payment processor
+- **License Plate Privacy:** Consider encryption if required by regulations
+
+### Data Synchronization Strategy
+- Conflict resolution using timestamps
+- Support for batch battery data uploads
+- Incremental sync with last sync timestamp tracking
+- Graceful handling of duplicate data
+- Offline-first approach with sync status tracking
+- Subscription verification before allowing data sync
+
+## Database Architecture
+
+### Database System
+- **Database:** ev_battery_soh (PostgreSQL 12+)
+- **Encoding:** UTF-8
+- **Timezone:** UTC (all timestamps in UTC)
+- **Extensions:** uuid-ossp
+
+### Schema Design Principles
+- Normalized structure to reduce redundancy
+- UUID primary keys for security
+- Soft deletes using `deleted_at` timestamps
+- Audit fields (created_at, updated_at) on all tables
+- Strategic indexing for query performance
+- Foreign key constraints for data integrity
+- Check constraints for data validation
+
+### Core Tables
+
+#### users
+- User account information
+- Email/password authentication
+- Email verification and password reset tokens
+- User preferences (JSONB)
+- Soft delete support
+
+#### user_sessions
+- Active user sessions
+- Refresh token storage
+- Device and IP tracking
+- Session expiration management
+
+#### subscriptions
+- Monthly subscription management
+- Subscription status (active, canceled, expired, past_due, trialing)
+- Plan type (monthly, annual)
+- Billing period tracking (current_period_start, current_period_end)
+- Stripe integration (subscription_id, customer_id)
+- Trial period support
+
+#### payments
+- Payment transaction records
+- Payment status (pending, succeeded, failed, refunded, canceled)
+- Amount, currency, payment method
+- Stripe integration (payment_intent_id, charge_id)
+- Receipt URLs
+- Association with subscriptions
+
+#### devices
+- ESP32 device registration
+- Device metadata (firmware version, hardware version)
+- Last seen timestamp
+- Association with users
+
+#### vehicles
+- EV vehicle information (make, model, year, VIN)
+- License plate (required, used for tracking battery health over time)
+- Battery capacity (kWh) and battery type
+- Association with users and devices
+- Primary vehicle flag
+
+#### battery_soh_data
+- Discrete battery State of Health measurements (not continuous time-series)
+- License plate (required for vehicle identification and measurement history)
+- SoH percentage and calculation method
+- Battery parameters (SOC, voltage, current, temperature)
+- Cell voltage statistics (min, max, avg, stddev)
+- Capacity metrics (remaining, original, fade percentage)
+- Internal resistance measurements
+- Charge cycle count and efficiency metrics
+- Raw battery data (JSONB)
+- Each record represents a single measurement taken by a professional
+- Indexed by timestamp, license_plate, and vehicle_id for efficient queries
+
+### Performance Optimization
+- Indexes on frequently queried columns (timestamp, license_plate, vehicle_id, device_id)
+- Composite indexes for common query patterns (license_plate + timestamp)
+- Connection pooling (pgBouncer, PgPool)
+- Consider table partitioning for high-volume measurement data (if needed)
+- Regular VACUUM and ANALYZE maintenance
+
+### Data Retention Strategy
+- Keep recent battery SoH data (1-2 years) in main tables
+- Archive older data to separate tables or cold storage
+- Implement automated archival jobs
+- Optional monthly partitioning for battery_soh_data table
+
+### Backup Strategy
+- Daily full database backups
+- Continuous WAL (Write-Ahead Log) archiving
+- Offsite backup storage
+- Regular backup restoration testing
+
+## Mobile App Integration
+
+### Offline-First Architecture
+- Mobile app stores battery SoH data locally (SQLite, Realm, etc.)
+- Works completely offline with local data
+- Background sync when connection available (requires active subscription)
+- Conflict resolution on sync
+- Sync status tracking per data point
+
+### Subscription & Payment Integration
+- User registration and authentication
+- Subscription management (create, cancel, reactivate)
+- Payment processing via Stripe SDK
+- Subscription status checking and paywall enforcement
+- Payment history and receipt management
+- Webhook handling for subscription updates
+
+### API Integration Points
+- User registration and authentication
+- Subscription management endpoints
+- Payment processing endpoints
+- Device registration
+- Vehicle management (with license plate tracking)
+- Battery SoH data synchronization (batch upload, requires subscription)
+- Historical battery health data retrieval (requires subscription)
+- Battery health statistics and analytics queries (requires subscription)
+- License plate-based battery health tracking
+
+### Data Synchronization Flow
+1. User plugs device into EV and takes measurement
+2. App collects battery SoH measurement from ESP32 via Bluetooth
+3. User logs measurement with license plate
+4. App checks subscription status before allowing access to features
+5. App stores measurement locally with sync status "pending"
+6. App attempts sync when online (requires active subscription)
+7. Backend verifies subscription status and validates measurement data
+8. Backend stores battery SoH measurement in PostgreSQL
+9. App marks measurement as "synced"
+10. App can retrieve historical measurements for a vehicle by license plate (requires subscription)
+11. User makes decisions based on measurement - mechanics recommend swaps, salespeople assess value
+
+### Legal and Ethical Considerations
+- **Reverse Engineering:** May be necessary to access manufacturer-specific protocols
+  - Check legal implications in your jurisdiction
+  - Some protocols may be protected by intellectual property
+- **Warranty:** Ensure device doesn't void vehicle warranty
+  - Read-only access is safer than write operations
+  - Document all operations for warranty purposes
+- **Safety:** Device must not interfere with vehicle safety systems
+  - Never send commands that modify vehicle behavior
+  - Only read diagnostic data, never write
+- **Data Privacy:** Consider data collection and storage practices
+  - License plate data may have privacy implications
+  - Follow applicable data protection regulations
+
+### Alternative Testing Methods (If OBD2 Access Limited)
+- **Real-World Range Testing:** Fully charge EV, drive under typical conditions, compare actual vs. expected range
+  - Significant discrepancies may indicate battery capacity loss
+  - Less accurate than OBD2-based methods
+  - Time-consuming but doesn't require specialized equipment
+- **Manufacturer Diagnostic Tools:** Factory scan tools may provide battery health data
+  - Expensive and may require dealer access
+  - Not suitable for consumer/third-party devices
+
+### Machine Learning Potential
+- **SOH Prediction Models:** Advanced ML models can predict SOH from available parameters
+  - Adaboost, XGBoost, LSTM networks have been used
+  - Requires substantial training datasets
+  - Can handle nonlinear degradation patterns
+  - Potential for improved accuracy with sufficient data
+- **Pattern Recognition:** ML can identify degradation patterns in voltage curves
+  - Requires reference data from known battery conditions
+  - Can improve accuracy over time with more data
+
+## Future Enhancements
+
+### Potential Features
+- Wi-Fi connectivity for OTA updates
+- Support for additional EV models and battery protocols
+- Battery health predictions using machine learning
+- Advanced battery health analytics and insights API
+- Annual subscription plan option
+- Multi-user account management (for shops with multiple technicians)
+- Data export (CSV, JSON, PDF reports)
+- Battery health reports and recommendations for customers
+- Third-party integrations (warranty tracking, resale value estimation)
+- LED status indicators for measurement status
+- Button for manual reset/mode selection
+- Measurement comparison tools (compare current vs previous measurements)
+
+### Scalability
+- Support for multiple EV models and battery protocols
+- Expandable storage (larger SD cards) for more measurement records
+- Additional sensors via I2C/SPI (if needed for enhanced diagnostics)
+- Modular design for easy upgrades
+- Horizontal scaling for backend API
+- Database read replicas for analytics
+- Caching layer (Redis) for frequently accessed data
+- CDN for static assets
+- Subscription management at scale
+- Payment processing optimization
+- Support for multiple devices per user (shops with multiple diagnostic tools)
